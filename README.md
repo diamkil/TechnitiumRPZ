@@ -2,9 +2,20 @@
 
 A DNS App for Technitium DNS Server that applies DNS Response Policy Zones to recursive responses. It supports QNAME, client-IP, response-IP, NSDNAME, and NSIP triggers from standard DNS master files.
 
+Warning: this project has been coded with Github Copilot to quickly get a v1. I'm slowly going through the App.cs manually to make sure the code makes sense.
+
 ## Build and install
 
-This project is kept separate from the server source tree. It expects the `DnsServer` and `TechnitiumLibrary` repositories to be sibling folders under the same parent directory. Build `TechnitiumRPZ.csproj`, then install the resulting app using the DNS server's Apps page.
+This project is kept separate from the server source tree. It expects the `DnsServer` and `TechnitiumLibrary` repositories to be sibling folders under the same parent directory:
+
+```text
+Dev/
+├── DnsServer/
+├── TechnitiumLibrary/
+└── TechnitiumRPZ/
+```
+
+Open `TechnitiumRPZ.csproj` in Rider (or open the folder and load the project), then restore NuGet packages. Both shared dependencies are project references, so Rider can load their source projects and build the dependency graph instead of requiring prebuilt library DLLs. Build `TechnitiumRPZ.csproj`, then install the resulting app using the DNS server's Apps page.
 
 ## CI builds and releases
 
@@ -49,7 +60,7 @@ After installing the app, open **Apps → Config** in the Technitium DNS Server 
 }
 ```
 
-For Delegacy, configure its RPZ zone name and the listed primary IPs as above. The app downloads the initial zone with AXFR when it starts, then periodically repeats AXFR to pick up updates. Set `refreshIntervalMinutes` to the desired update check interval (for example, `60` checks hourly); `0` disables periodic refresh. Ensure outbound TCP/53 is allowed and the Delegacy primaries permit AXFR from the DNS server's public IP. If a transfer fails, the app logs the failure and keeps the last successfully loaded copy active. The RPZ zone's SOA, NS, and DNSSEC records are not used as policy rules; CNAME records are.
+For Delegacy, configure its RPZ zone name and the listed primary IPs as above. The app downloads the initial zone with AXFR when it starts, then periodically repeats AXFR to pick up updates. Set `refreshIntervalMinutes` to the desired update check interval (for example, `60` checks hourly); `0` disables periodic refresh. Ensure outbound TCP/53 is allowed. If a transfer fails, the app logs the failure and keeps the last successfully loaded copy active. The RPZ zone's SOA, NS, and DNSSEC records are not used as policy rules; CNAME records are.
 
 ## Policy actions
 

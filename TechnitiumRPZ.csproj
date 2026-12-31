@@ -19,17 +19,9 @@
 		<ProjectReference Include="..\DnsServer\DnsServerCore.ApplicationCommon\DnsServerCore.ApplicationCommon.csproj">
 			<Private>false</Private>
 		</ProjectReference>
-	</ItemGroup>
-
-	<ItemGroup>
-		<Reference Include="TechnitiumLibrary">
-			<HintPath>..\TechnitiumLibrary\bin\TechnitiumLibrary.dll</HintPath>
+		<ProjectReference Include="..\TechnitiumLibrary\TechnitiumLibrary.Net\TechnitiumLibrary.Net.csproj">
 			<Private>false</Private>
-		</Reference>
-		<Reference Include="TechnitiumLibrary.Net">
-			<HintPath>..\TechnitiumLibrary\bin\TechnitiumLibrary.Net.dll</HintPath>
-			<Private>false</Private>
-		</Reference>
+		</ProjectReference>
 	</ItemGroup>
 
 	<ItemGroup>
