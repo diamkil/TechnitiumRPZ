@@ -1,8 +1,8 @@
 namespace TechnitiumRPZ.Definitions;
 
 public record Config(
-    bool enabled,
-    uint refreshIntervalMinutes,
-    uint defaultTtl,
-    Zone[] zones
+    bool Enabled,
+    uint RefreshIntervalMinutes,
+    uint DefaultTtl,
+    Zone[] Zones
 );
