@@ -25,7 +25,7 @@ jobs:
       - name: Check out DNS Server application interfaces
         uses: actions/checkout@v4
         with:
-          repository: diamkil/DnsServer
+          repository: TechnitiumSoftware/DnsServer
           path: DnsServer
 
       - name: Check out Technitium Library
