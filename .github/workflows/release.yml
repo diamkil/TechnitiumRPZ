@@ -1,0 +1,103 @@
+name: Build and publish RPZ app
+
+on:
+  pull_request:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build RPZ ZIP
+    runs-on: windows-latest
+    env:
+      PACKAGE_NAME: ${{ github.event_name == 'pull_request' && format('TechnitiumRPZ-pr-{0}.zip', github.event.pull_request.number) || format('TechnitiumRPZ-{0}.zip', github.ref_name) }}
+      ARTIFACT_NAME: ${{ github.event_name == 'pull_request' && format('TechnitiumRPZ-pr-{0}', github.event.pull_request.number) || format('TechnitiumRPZ-{0}', github.ref_name) }}
+    steps:
+      - name: Check out RPZ app
+        uses: actions/checkout@v4
+        with:
+          path: TechnitiumRPZ
+
+      - name: Check out DNS Server application interfaces
+        uses: actions/checkout@v4
+        with:
+          repository: diamkil/DnsServer
+          path: DnsServer
+
+      - name: Check out Technitium Library
+        uses: actions/checkout@v4
+        with:
+          repository: TechnitiumSoftware/TechnitiumLibrary
+          path: TechnitiumLibrary
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build Technitium Library
+        run: dotnet build TechnitiumLibrary/TechnitiumLibrary.Net/TechnitiumLibrary.Net.csproj --configuration Release
+
+      - name: Build RPZ app
+        run: dotnet build TechnitiumRPZ/TechnitiumRPZ.csproj --configuration Release
+
+      - name: Create install ZIP
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:GITHUB_WORKSPACE "TechnitiumRPZ/bin/Release"
+          $package = Join-Path $env:RUNNER_TEMP "TechnitiumRPZ-package"
+          $archive = Join-Path $env:GITHUB_WORKSPACE $env:PACKAGE_NAME
+
+          New-Item -ItemType Directory -Path $package -Force | Out-Null
+          foreach ($file in @("TechnitiumRPZ.dll", "TechnitiumRPZ.deps.json", "dnsApp.config", "README.md")) {
+            $source = Join-Path $output $file
+            if (-not (Test-Path $source)) {
+              throw "Expected package file was not produced: $source"
+            }
+            Copy-Item $source $package
+          }
+
+          Compress-Archive -Path (Join-Path $package "*") -DestinationPath $archive -Force
+
+      - name: Upload PR test ZIP
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ env.PACKAGE_NAME }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload release package for publishing
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: rpz-release-package
+          path: ${{ env.PACKAGE_NAME }}
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish GitHub Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release package
+        uses: actions/download-artifact@v4
+        with:
+          name: rpz-release-package
+          path: release
+
+      - name: Publish release and ZIP asset
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: release/TechnitiumRPZ-*.zip
