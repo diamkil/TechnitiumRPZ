@@ -12,6 +12,7 @@ using DnsServerCore.ApplicationCommon;
 using TechnitiumLibrary.Net.Dns;
 using TechnitiumLibrary.Net.Dns.EDnsOptions;
 using TechnitiumLibrary.Net.Dns.ResourceRecords;
+using TechnitiumRPZ.Definitions;
 
 namespace TechnitiumRPZ;
 
@@ -24,6 +25,7 @@ public sealed class App : IDnsApplication, IDnsPostProcessor {
     private bool _enabled;
     private uint _defaultTtl;
     private DnsSOARecordData? _soaRecord;
+    private readonly JsonSerializerOptions _jsonSerializerOptions = new(JsonSerializerDefaults.General);
 
     public string Description => "Applies DNS Response Policy Zones to recursive DNS responses.";
 
@@ -37,14 +39,10 @@ public sealed class App : IDnsApplication, IDnsPostProcessor {
         _refreshTimer?.Dispose();
         _refreshTimer = null;
 
-        using JsonDocument document = JsonDocument.Parse(config ?? """{"zones":[]}""");
-        JsonElement root = document.RootElement;
-        _enabled = GetBoolean(root, "enabled", true);
-        _defaultTtl = GetUInt32(root, "defaultTtl", 60);
-        int refreshIntervalMinutes = GetInt32(root, "refreshIntervalMinutes", 60);
-
-        if (refreshIntervalMinutes < 0)
-            throw new InvalidOperationException("refreshIntervalMinutes cannot be negative.");
+        Config parsedConfig = JsonSerializer.Deserialize<Config>(config ?? """{"zones":[]}""", _jsonSerializerOptions)!;
+        _enabled = parsedConfig.enabled;
+        _defaultTtl = parsedConfig.defaultTtl;
+        uint refreshIntervalMinutes = parsedConfig.refreshIntervalMinutes;
 
         _soaRecord = new DnsSOARecordData(
             dnsServer.ServerDomain,
@@ -52,14 +50,14 @@ public sealed class App : IDnsApplication, IDnsPostProcessor {
             1, 3600, 600, 86400,
             _defaultTtl);
 
-        List<ConfiguredZone> configuredZones = ReadConfiguredZones(root);
+        List<Zone> configuredZones = ReadConfiguredZones(parsedConfig.zones);
         List<PolicyZone> loadedZones = new(configuredZones.Count);
 
-        foreach (ConfiguredZone zone in configuredZones) {
+        foreach (Zone zone in configuredZones) {
             try {
                 loadedZones.Add(await LoadZoneAsync(zone));
             } catch (Exception ex) {
-                dnsServer.WriteLog("Failed to load RPZ zone '" + zone.Name + "' from " + GetSourceDescription(zone) + ".", ex);
+                dnsServer.WriteLog("Failed to load RPZ zone '" + zone.name + "' from " + GetSourceDescription(zone) + ".", ex);
             }
         }
 
@@ -109,7 +107,7 @@ public sealed class App : IDnsApplication, IDnsPostProcessor {
         return response;
     }
 
-    private async Task RefreshZonesAsync(IReadOnlyList<ConfiguredZone> configuredZones) {
+    private async Task RefreshZonesAsync(IReadOnlyList<Zone> configuredZones) {
         if (!await _refreshLock.WaitAsync(0))
             return;
 
@@ -119,14 +117,14 @@ public sealed class App : IDnsApplication, IDnsPostProcessor {
 
             List<PolicyZone> updatedZones = new(configuredZones.Count);
 
-            foreach (ConfiguredZone zone in configuredZones) {
+            foreach (Zone zone in configuredZones) {
                 try {
                     updatedZones.Add(await LoadZoneAsync(zone));
                 } catch (Exception ex) {
                     _dnsServer!.WriteLog(
-                        "Failed to refresh RPZ zone '" + zone.Name + "' from " + GetSourceDescription(zone) + ".", ex);
+                        "Failed to refresh RPZ zone '" + zone.name + "' from " + GetSourceDescription(zone) + ".", ex);
 
-                    if (previousZones.TryGetValue(zone.Name, out PolicyZone? previousZone))
+                    if (previousZones.TryGetValue(zone.name, out PolicyZone? previousZone))
                         updatedZones.Add(previousZone);
                 }
             }
@@ -137,12 +135,12 @@ public sealed class App : IDnsApplication, IDnsPostProcessor {
         }
     }
 
-    private async Task<PolicyZone> LoadZoneAsync(ConfiguredZone configuredZone) {
+    private async Task<PolicyZone> LoadZoneAsync(Zone configuredZone) {
         List<DnsResourceRecord> records;
-        if (configuredZone.Primaries is not null) {
-            NameServerAddress[] primaries = configuredZone.Primaries
-                .Select(primary => NameServerAddress.Parse(primary, DnsTransportProtocol.Tcp))
-                .ToArray();
+        if (configuredZone.primaries is not null) {
+            NameServerAddress[] primaries = [
+                .. configuredZone.primaries.Select(primary => NameServerAddress.Parse(primary, DnsTransportProtocol.Tcp)),
+            ];
 
             DnsClient xfrClient = new(primaries) {
                 Timeout = 15000,
@@ -153,7 +151,7 @@ public sealed class App : IDnsApplication, IDnsPostProcessor {
             DnsDatagram transferRequest = new(
                 0, false, DnsOpcode.StandardQuery, false, false, false, false, false, false,
                 DnsResponseCode.NoError,
-                [new DnsQuestionRecord(configuredZone.Name, DnsResourceRecordType.AXFR, DnsClass.IN)]);
+                [new DnsQuestionRecord(configuredZone.name, DnsResourceRecordType.AXFR, DnsClass.IN)]);
 
             DnsDatagram transferResponse = await xfrClient.RawResolveAsync(transferRequest);
             if (transferResponse.RCODE != DnsResponseCode.NoError)
@@ -162,25 +160,25 @@ public sealed class App : IDnsApplication, IDnsPostProcessor {
             records = transferResponse.Join().Answer.ToList();
             if ((records.Count < 2) ||
                 (records[0].Type != DnsResourceRecordType.SOA) ||
-                !records[0].Name.Equals(configuredZone.Name, StringComparison.OrdinalIgnoreCase) ||
+                !records[0].Name.Equals(configuredZone.name, StringComparison.OrdinalIgnoreCase) ||
                 (records[^1].Type != DnsResourceRecordType.SOA) ||
                 !records[^1].Equals(records[0])) {
                 throw new InvalidDataException(
                     "The AXFR response was incomplete or did not contain matching opening and closing SOA records.");
             }
-        } else if (Uri.TryCreate(configuredZone.Source, UriKind.Absolute, out Uri? uri) &&
+        } else if (Uri.TryCreate(configuredZone.source, UriKind.Absolute, out Uri? uri) &&
                    (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)) {
             string zoneFile = await HttpClient.GetStringAsync(uri);
             using StringReader reader = new(zoneFile);
-            records = await ZoneFile.ReadZoneFileFromAsync(reader, configuredZone.Name, _defaultTtl);
+            records = await ZoneFile.ReadZoneFileFromAsync(reader, configuredZone.name, _defaultTtl);
         } else {
-            string path = Path.IsPathRooted(configuredZone.Source)
-                              ? configuredZone.Source!
-                              : Path.Combine(_dnsServer!.ApplicationFolder, configuredZone.Source!);
+            string path = Path.IsPathRooted(configuredZone.source)
+                              ? configuredZone.source!
+                              : Path.Combine(_dnsServer!.ApplicationFolder, configuredZone.source!);
 
             string zoneFile = await File.ReadAllTextAsync(path);
             using StringReader reader = new(zoneFile);
-            records = await ZoneFile.ReadZoneFileFromAsync(reader, configuredZone.Name, _defaultTtl);
+            records = await ZoneFile.ReadZoneFileFromAsync(reader, configuredZone.name, _defaultTtl);
         }
 
         Dictionary<string, PolicyRule> qnameRules = new(StringComparer.OrdinalIgnoreCase);
@@ -198,7 +196,7 @@ public sealed class App : IDnsApplication, IDnsPostProcessor {
                                 ? "."
                                 : NormalizeDomain(cname.Domain);
 
-            string origin = NormalizeDomain(configuredZone.Name);
+            string origin = NormalizeDomain(configuredZone.name);
             string zoneSuffix = "." + origin;
 
             Dictionary<string, PolicyRule> rules;
@@ -231,62 +229,40 @@ public sealed class App : IDnsApplication, IDnsPostProcessor {
         }
 
         int ruleCount = qnameRules.Count + clientIpRules.Count + responseIpRules.Count + nsDomainRules.Count + nsIpRules.Count;
-        _dnsServer!.WriteLog("Successfully loaded RPZ zone '" + configuredZone.Name + "' from " +
+        _dnsServer!.WriteLog("Successfully loaded RPZ zone '" + configuredZone.name + "' from " +
                              GetSourceDescription(configuredZone) + " with " + ruleCount + " policy rules.");
 
-        return new PolicyZone(configuredZone.Name, qnameRules, clientIpRules, responseIpRules, nsDomainRules, nsIpRules);
+        return new PolicyZone(configuredZone.name, qnameRules, clientIpRules, responseIpRules, nsDomainRules, nsIpRules);
     }
 
-    private static List<ConfiguredZone> ReadConfiguredZones(JsonElement root) {
-        List<ConfiguredZone> zones = [];
-        if (!root.TryGetProperty("zones", out JsonElement zoneArray))
-            return zones;
+    private static List<Zone> ReadConfiguredZones(Zone[] configZones) {
+        List<Zone> zones = [];
 
-        if (zoneArray.ValueKind != JsonValueKind.Array)
-            throw new InvalidOperationException("The RPZ 'zones' setting must be an array.");
+        foreach (Zone configZone in configZones) {
+            if (!configZone.enabled) continue;
 
-        foreach (JsonElement zone in zoneArray.EnumerateArray()) {
-            if (zone.ValueKind != JsonValueKind.Object)
-                throw new InvalidOperationException("Each RPZ zone configuration must be an object.");
-
-            if (zone.TryGetProperty("enabled", out JsonElement enabled) && !enabled.GetBoolean())
-                continue;
-
-            string name = GetRequiredString(zone, "name");
-            string? source = null;
-            if (zone.TryGetProperty("source", out JsonElement sourceElement)) {
-                if (sourceElement.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(sourceElement.GetString()))
-                    throw new InvalidOperationException("The RPZ zone 'source' must be a non-empty string.");
-
-                source = sourceElement.GetString();
+            if (configZone.source is not null && string.IsNullOrWhiteSpace(configZone.source)) {
+                throw new InvalidOperationException("The RPZ zone 'source' must not be empty");
             }
 
-            string[]? primaries = null;
-            if (zone.TryGetProperty("primaries", out JsonElement primariesElement)) {
-                if (primariesElement.ValueKind != JsonValueKind.Array)
-                    throw new InvalidOperationException(
-                        "The RPZ zone 'primaries' setting must be an array of DNS server addresses.");
-
-                primaries = primariesElement.EnumerateArray()
-                    .Select(primary => primary.ValueKind == JsonValueKind.String ? primary.GetString() : null)
-                    .Where(primary => !string.IsNullOrWhiteSpace(primary))
-                    .Select(primary => primary!)
-                    .ToArray();
-
-                if (primaries.Length == 0)
+            if (configZone.primaries is not null) {
+                if (configZone.primaries.Where(primary => !string.IsNullOrWhiteSpace(primary)).ToArray().Length == 0) {
                     throw new InvalidOperationException(
                         "The RPZ zone 'primaries' array must contain at least one DNS server address.");
+                }
             }
 
-            if ((source is null) == (primaries is null))
+            if (configZone.source is null && configZone.primaries is null) {
                 throw new InvalidOperationException("Each RPZ zone must specify exactly one of 'source' or 'primaries'.");
+            }
 
-            string normalizedName = NormalizeDomain(name);
-            if (zones.Exists(existing => existing.Name.Equals(normalizedName, StringComparison.OrdinalIgnoreCase)))
+            string normalizedName = NormalizeDomain(configZone.name);
+            if (zones.Exists(ex => ex.name.Equals(normalizedName, StringComparison.InvariantCultureIgnoreCase))) {
                 throw new InvalidOperationException("An RPZ zone with the name '" + normalizedName +
                                                     "' is configured more than once.");
-
-            zones.Add(new ConfiguredZone(normalizedName, source, primaries));
+            }
+            
+            zones.Add(configZone);
         }
 
         return zones;
@@ -538,36 +514,11 @@ public sealed class App : IDnsApplication, IDnsPostProcessor {
         return false;
     }
 
-    private static string GetSourceDescription(ConfiguredZone zone) {
-        return zone.Primaries is null
-                   ? "'" + zone.Source + "'"
-                   : "AXFR from " + string.Join(", ", zone.Primaries);
+    private static string GetSourceDescription(Zone zone) {
+        return zone.primaries is null
+                   ? "'" + zone.source + "'"
+                   : "AXFR from " + string.Join(", ", zone.primaries);
     }
-
-    private static string GetRequiredString(JsonElement element, string name) {
-        if (!element.TryGetProperty(name, out JsonElement value) || (value.ValueKind != JsonValueKind.String))
-            throw new InvalidOperationException("Each RPZ zone must specify a string '" + name + "'.");
-
-        string? result = value.GetString();
-        if (string.IsNullOrWhiteSpace(result))
-            throw new InvalidOperationException("Each RPZ zone must specify a non-empty '" + name + "'.");
-
-        return result;
-    }
-
-    private static bool GetBoolean(JsonElement element, string name, bool defaultValue) {
-        return element.TryGetProperty(name, out JsonElement value) ? value.GetBoolean() : defaultValue;
-    }
-
-    private static uint GetUInt32(JsonElement element, string name, uint defaultValue) {
-        return element.TryGetProperty(name, out JsonElement value) ? value.GetUInt32() : defaultValue;
-    }
-
-    private static int GetInt32(JsonElement element, string name, int defaultValue) {
-        return element.TryGetProperty(name, out JsonElement value) ? value.GetInt32() : defaultValue;
-    }
-
-    private sealed record ConfiguredZone(string Name, string? Source, string[]? Primaries);
 
     private sealed record PolicyRule(string Target, uint Ttl);
 
